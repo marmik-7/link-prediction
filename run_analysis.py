@@ -23,7 +23,8 @@ import networkx as nx
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
-from sklearn.metrics import roc_auc_score, average_precision_score
+from matplotlib.lines import Line2D
+from sklearn.metrics import roc_auc_score, average_precision_score, roc_curve
 
 # ==============================================================================
 # Configuration & Constants
@@ -135,6 +136,12 @@ def compute_structural_metrics(G):
     lcc_edge_count = G.subgraph(lcc_nodes).number_of_edges()
     lcc_percentage = (lcc_size / num_nodes) * 100
 
+    # Community Structure & Modularity (Greedy Modularity Detection)
+    print("Computing community structure via greedy modularity optimization...")
+    communities = sorted(list(nx.community.greedy_modularity_communities(G)), key=len, reverse=True)
+    num_communities = len(communities)
+    modularity = nx.community.modularity(G, communities)
+
     metrics = {
         "Metric": [
             "Total Nodes (|V|)",
@@ -149,7 +156,9 @@ def compute_structural_metrics(G):
             "Connected Components",
             "Largest Connected Component (LCC) Nodes",
             "LCC Nodes Proportion (%)",
-            "LCC Edges"
+            "LCC Edges",
+            "Detected Communities (Greedy Modularity)",
+            "Full Network Modularity (Q)"
         ],
         "Value": [
             f"{num_nodes:,}",
@@ -164,7 +173,9 @@ def compute_structural_metrics(G):
             f"{num_components}",
             f"{lcc_size:,}",
             f"{lcc_percentage:.2f}%",
-            f"{lcc_edge_count:,}"
+            f"{lcc_edge_count:,}",
+            f"{num_communities}",
+            f"{modularity:.4f}"
         ]
     }
 
@@ -172,7 +183,7 @@ def compute_structural_metrics(G):
     print("\n--- Structural Analysis Summary Table ---")
     print(metrics_df.to_string(index=False))
 
-    return metrics_df, degree_dict
+    return metrics_df, degree_dict, (communities, modularity)
 
 
 def plot_structural_visualizations(G, degree_dict, output_dir="."):
@@ -308,6 +319,110 @@ def plot_structural_visualizations(G, degree_dict, output_dir="."):
     plt.savefig(net_path, bbox_inches='tight')
     plt.close()
     print(f" -> Saved readable network visualization to '{net_path}'")
+
+
+def plot_community_network(G, degree_dict, comm_data=None, output_dir="."):
+    """
+    Chart 1: Community-Colored Collaboration Network Graph.
+    Detects communities using greedy modularity optimization on a reproducible,
+    manageable subgraph of the CA-GrQc collaboration network.
+    
+    Selection methodology:
+      - Extracts the largest connected component of the dense 10-core (k=10).
+      - Partitions the core into modularity communities.
+      - Takes the top 15 highest-degree authors from each of the top 3 communities (45 nodes, 260 edges).
+      - Renders intra-community ties and cross-community bridge edges clearly.
+      - Colors nodes by community, sizes nodes by author degree in the full network.
+      - Reports subgraph and full-network modularity.
+      - Includes clear student-friendly legend and scientific disclaimer footnote.
+    """
+    print("\n[Visualization] Generating Chart 1: Community-colored collaboration network graph...")
+    
+    # Extract reproducible subgraph from 10-core
+    core = nx.k_core(G, k=10)
+    components = sorted(nx.connected_components(core), key=len, reverse=True)
+    sub_core = core.subgraph(components[0])
+    sub_comms_init = sorted(nx.community.greedy_modularity_communities(sub_core), key=len, reverse=True)
+
+    selected_nodes = []
+    for c in sub_comms_init[:3]:
+        selected_nodes.extend(sorted(c, key=lambda n: degree_dict.get(n, 0), reverse=True)[:15])
+
+    sub_g = sub_core.subgraph(selected_nodes)
+    comms = sorted(list(nx.community.greedy_modularity_communities(sub_g)), key=len, reverse=True)
+    sub_mod = nx.community.modularity(sub_g, comms)
+
+    # Full graph community metrics
+    if comm_data is not None:
+        full_comms, full_mod = comm_data
+        num_full_comms = len(full_comms)
+    else:
+        full_comms = list(nx.community.greedy_modularity_communities(G))
+        full_mod = nx.community.modularity(G, full_comms)
+        num_full_comms = len(full_comms)
+
+    colors = ['#2563EB', '#D97706', '#7C3AED', '#10B981', '#EC4899']
+    pos = nx.spring_layout(sub_g, seed=PRIMARY_SEED, k=0.9, iterations=100)
+
+    plt.style.use('seaborn-v0_8-whitegrid' if 'seaborn-v0_8-whitegrid' in plt.style.available else 'default')
+    fig, ax = plt.subplots(figsize=(11, 8.5), dpi=300)
+
+    # Dynamic padding to give legend breathing room without node overlap
+    xs = [p[0] for p in pos.values()]
+    ys = [p[1] for p in pos.values()]
+    x_range = max(xs) - min(xs)
+    y_range = max(ys) - min(ys)
+    ax.set_xlim(min(xs) - 0.20 * x_range, max(xs) + 0.20 * x_range)
+    ax.set_ylim(min(ys) - 0.15 * y_range, max(ys) + 0.18 * y_range)
+
+    # Draw edges
+    nx.draw_networkx_edges(sub_g, pos, ax=ax, alpha=0.35, edge_color='#64748B', width=1.0)
+
+    # Draw nodes partitioned by community
+    for i, comm in enumerate(comms):
+        n_list = list(comm)
+        sizes = [100 + degree_dict.get(n, 0) * 7 for n in n_list]
+        nx.draw_networkx_nodes(
+            sub_g, pos, nodelist=n_list, ax=ax,
+            node_color=colors[i % len(colors)],
+            node_size=sizes,
+            alpha=0.92,
+            edgecolors='#0F172A',
+            linewidths=1.2,
+            label=f'Community {i+1} ({len(n_list)} authors)'
+        )
+
+    # Label prominent hub nodes
+    top_nodes = sorted(sub_g.nodes(), key=lambda n: degree_dict.get(n, 0), reverse=True)[:6]
+    labels = {n: str(n) for n in top_nodes}
+    nx.draw_networkx_labels(sub_g, pos, labels=labels, font_size=8, font_weight='bold', ax=ax)
+
+    ax.set_title(
+        'Academic Collaboration Network: Community Structure\n'
+        '(Greedy Modularity Communities on Stanford SNAP CA-GrQc Subgraph)',
+        fontsize=12.5, fontweight='bold', pad=12
+    )
+    ax.axis('off')
+
+    info_text = (
+        f'Subgraph Modularity (Q): {sub_mod:.4f}\n'
+        f'Subgraph Nodes: {sub_g.number_of_nodes()} | Edges: {sub_g.number_of_edges()}\n'
+        f'Full Graph Modularity: {full_mod:.4f} ({num_full_comms} comms)\n'
+        f'Node Size ~ Author Degree in Full Graph'
+    )
+    ax.text(0.02, 0.04, info_text, transform=ax.transAxes, fontsize=8.5,
+            verticalalignment='bottom', bbox=dict(boxstyle='round,pad=0.5', facecolor='white', edgecolor='#CBD5E1', alpha=0.95))
+
+    # Explicit scientific footnote
+    fig.text(0.5, 0.01, '*Note: Algorithmic communities reflect statistical clustering in co-authorship patterns; they do not imply administrative or verified sub-discipline boundaries.',
+             ha='center', fontsize=8, style='italic', color='#475569')
+
+    ax.legend(loc='upper left', frameon=True, facecolor='white', edgecolor='#CBD5E1', fontsize=9.5)
+    plt.tight_layout()
+    comm_path = os.path.join(output_dir, "community_network.png")
+    plt.savefig(comm_path, bbox_inches='tight')
+    plt.close()
+    print(f" -> Saved community network graph to '{comm_path}'")
 
 
 # ==============================================================================
@@ -663,6 +778,70 @@ def plot_evaluation_figure(results_df, subgroup_df, stab_df, stab_summary, outpu
     print(f" -> Saved consolidated evaluation chart to '{eval_path}'")
 
 
+def plot_roc_curves(eval_data, stab_summary=None, output_dir="."):
+    """
+    Chart 2: ROC Curves for Link Prediction.
+    Generates a single ROC curve plot comparing Common Neighbors, Jaccard Coefficient,
+    and Adamic-Adar on held-out test data.
+    Uses scikit-learn's roc_curve and calculates AUC dynamically from the actual prediction scores.
+    Includes diagonal random-classifier reference line and multi-seed stability summary.
+    Saves high-resolution figure to 'roc_curves.png'.
+    """
+    print("\n[Visualization] Generating Chart 2: ROC curves plot...")
+    cn_scores, jc_scores, aa_scores, y_true, _ = eval_data
+
+    fpr_cn, tpr_cn, _ = roc_curve(y_true, cn_scores)
+    fpr_jc, tpr_jc, _ = roc_curve(y_true, jc_scores)
+    fpr_aa, tpr_aa, _ = roc_curve(y_true, aa_scores)
+
+    auc_cn = roc_auc_score(y_true, cn_scores)
+    auc_jc = roc_auc_score(y_true, jc_scores)
+    auc_aa = roc_auc_score(y_true, aa_scores)
+
+    plt.style.use('seaborn-v0_8-whitegrid' if 'seaborn-v0_8-whitegrid' in plt.style.available else 'default')
+    fig, ax = plt.subplots(figsize=(8.5, 6.5), dpi=300)
+
+    ax.plot(fpr_aa, tpr_aa, color='#7C3AED', linewidth=2.5, label=f'Adamic–Adar Index (AUC = {auc_aa:.4f})')
+    ax.plot(fpr_jc, tpr_jc, color='#F59E0B', linewidth=2.2, linestyle='-.', label=f'Jaccard Coefficient (AUC = {auc_jc:.4f})')
+    ax.plot(fpr_cn, tpr_cn, color='#2563EB', linewidth=2.0, linestyle=':', label=f'Common Neighbors (AUC = {auc_cn:.4f})')
+    ax.plot([0, 1], [0, 1], color='#94A3B8', linewidth=1.5, linestyle='--', label='Random Classifier (AUC = 0.5000)')
+
+    ax.set_xlim([-0.02, 1.02])
+    ax.set_ylim([-0.02, 1.02])
+    ax.set_xlabel('False Positive Rate (1 - Specificity)', fontsize=11, fontweight='bold', labelpad=8)
+    ax.set_ylabel('True Positive Rate (Sensitivity / Recall)', fontsize=11, fontweight='bold', labelpad=8)
+    ax.set_title(
+        'Receiver Operating Characteristic (ROC) Curves for Link Prediction\n'
+        'Stanford SNAP CA-GrQc (80:20 Train-Test Split, Seed 42)',
+        fontsize=12, fontweight='bold', pad=12
+    )
+    ax.legend(loc='lower right', frameon=True, facecolor='white', edgecolor='#CBD5E1', fontsize=9.5)
+    ax.grid(True, linestyle='--', alpha=0.5)
+
+    pos_count = int(np.sum(y_true == 1))
+    neg_count = int(np.sum(y_true == 0))
+    info_box = (
+        f'Split Details: 80% Train, 20% Held-Out Test\n'
+        f'Balanced Test Pairs: {pos_count:,} Pos vs {neg_count:,} Neg\n'
+    )
+    if stab_summary:
+        mean_cn, std_cn, mean_jc, std_jc, mean_aa, std_aa = stab_summary
+        info_box += (
+            f'Multi-Seed 5-Split Stability (Mean ± Std):\n'
+            f' • Adamic–Adar:  {mean_aa:.4f} ± {std_aa:.4f}\n'
+            f' • Common Neighbors: {mean_cn:.4f} ± {std_cn:.4f}\n'
+            f' • Jaccard Coeff: {mean_jc:.4f} ± {std_jc:.4f}'
+        )
+    ax.text(0.04, 0.62, info_box, transform=ax.transAxes, fontsize=8.5,
+            verticalalignment='top', bbox=dict(boxstyle='round,pad=0.5', facecolor='#F8FAFC', edgecolor='#CBD5E1', alpha=0.95))
+
+    plt.tight_layout()
+    roc_path = os.path.join(output_dir, "roc_curves.png")
+    plt.savefig(roc_path, bbox_inches='tight')
+    plt.close()
+    print(f" -> Saved ROC curves plot to '{roc_path}'")
+
+
 # ==============================================================================
 # 6. Candidate Pair Link Discovery (Top 10 Predictions)
 # ==============================================================================
@@ -765,6 +944,106 @@ def print_interpretation_and_limitations():
 
 
 # ==============================================================================
+# 7. Existing vs. Predicted Links Visualization
+# ==============================================================================
+def plot_existing_vs_predicted_links(G, df_top_aa, output_dir="."):
+    """
+    Chart 3: Existing vs. Predicted Links Visualization.
+    Shows the difference between verified historical co-authorships (solid lines)
+    and candidate ties predicted by the Adamic-Adar algorithm (dashed red lines).
+    Uses a small, readable subgraph centered on top candidate pair endpoints and their shared co-authors.
+    All candidate pairs are verified non-edges in G.
+    Includes mandatory scientific caption.
+    Saves high-resolution figure to 'predicted_links.png'.
+    """
+    print("\n[Visualization] Generating Chart 3: Existing vs. predicted links visualization...")
+    
+    # Extract candidate pairs from top Adamic-Adar dataframe
+    target_pairs = list(zip(df_top_aa["Author 1 (Node)"], df_top_aa["Author 2 (Node)"]))[:5]
+    
+    # Strictly verify all candidate pairs are non-edges in G
+    for u, v in target_pairs:
+        assert not G.has_edge(u, v), f"Error: Candidate pair ({u}, {v}) already exists in G!"
+
+    target_nodes = list(dict.fromkeys([n for pair in target_pairs for n in pair]))
+    
+    # Identify mutual collaborators shared across target nodes
+    shared_cns_all = sorted(
+        list(set.intersection(*(set(G.neighbors(n)) for n in target_nodes))),
+        key=lambda n: G.degree(n)
+    )
+    shared_cns = shared_cns_all[:6]
+    all_sub_nodes = target_nodes + shared_cns
+    sub = G.subgraph(all_sub_nodes)
+
+    fig, ax = plt.subplots(figsize=(11, 8.5), dpi=300)
+    pos = nx.spring_layout(sub, seed=PRIMARY_SEED, k=1.4, iterations=150)
+
+    # Expand limits to give room for legend
+    xs = [p[0] for p in pos.values()]
+    ys = [p[1] for p in pos.values()]
+    x_range = max(xs) - min(xs)
+    y_range = max(ys) - min(ys)
+    ax.set_xlim(min(xs) - 0.25 * x_range, max(xs) + 0.15 * x_range)
+    ax.set_ylim(min(ys) - 0.15 * y_range, max(ys) + 0.20 * y_range)
+
+    # Draw existing verified edges (solid lines)
+    nx.draw_networkx_edges(sub, pos, ax=ax, width=1.4, edge_color='#64748B', alpha=0.50, style='solid')
+
+    # Draw candidate predicted links (dashed red lines)
+    nx.draw_networkx_edges(sub, pos, edgelist=target_pairs, ax=ax, width=2.8, edge_color='#DC2626', alpha=0.95, style='dashed')
+
+    # Draw target author nodes (blue)
+    nx.draw_networkx_nodes(
+        sub, pos, nodelist=target_nodes, ax=ax,
+        node_color='#3B82F6', node_size=1200,
+        edgecolors='#1E3A8A', linewidths=2.2
+    )
+
+    # Draw shared collaborator bridge nodes (emerald green)
+    nx.draw_networkx_nodes(
+        sub, pos, nodelist=shared_cns, ax=ax,
+        node_color='#10B981', node_size=750,
+        edgecolors='#064E3B', linewidths=1.6
+    )
+
+    # Labels
+    labels = {n: str(n) for n in all_sub_nodes}
+    nx.draw_networkx_labels(sub, pos, labels=labels, font_size=8.5, font_weight='bold', font_color='white', ax=ax)
+
+    # Legend
+    legend_elements = [
+        Line2D([0], [0], color='#64748B', lw=2, linestyle='solid', label='Existing Co-authorship (Verified in SNAP CA-GrQc)'),
+        Line2D([0], [0], color='#DC2626', lw=2.5, linestyle='dashed', label='Predicted Link (Adamic–Adar Top Candidate Non-Edge)'),
+        Line2D([0], [0], marker='o', color='w', markerfacecolor='#3B82F6', markeredgecolor='#1E3A8A', markersize=11, label='Target Author (Candidate Pair Endpoint)'),
+        Line2D([0], [0], marker='o', color='w', markerfacecolor='#10B981', markeredgecolor='#064E3B', markersize=9, label='Shared Co-author (Common Neighbor Bridge)')
+    ]
+    ax.legend(handles=legend_elements, loc='upper left', frameon=True, facecolor='white', edgecolor='#CBD5E1', fontsize=9.5)
+
+    ax.set_title(
+        'Existing Academic Collaborations vs. High-Scoring Predicted Links\n'
+        '(Top Adamic–Adar Candidate Ties in CA-GrQc Subnetwork)',
+        fontsize=12.5, fontweight='bold', pad=14
+    )
+    ax.axis('off')
+
+    caption_text = (
+        'Caption: Solid gray lines represent verified historical collaborations in arXiv GR-QC (1993–2003).\n'
+        'Dashed red lines depict candidate links ranked in the Top 5 by Adamic–Adar index (e.g., pairs (45, 46) and (4511, 22691) sharing 42 co-authors).\n'
+        'Predicted links are algorithmic candidates based on structural proximity and do not establish that future collaborations will actually occur.'
+    )
+    fig.text(0.5, 0.02, caption_text, ha='center', fontsize=8.5, style='italic', color='#334155',
+             bbox=dict(boxstyle='round,pad=0.5', facecolor='#F8FAFC', edgecolor='#CBD5E1', alpha=0.95))
+
+    plt.tight_layout()
+    plt.subplots_adjust(bottom=0.12)
+    pred_path = os.path.join(output_dir, "predicted_links.png")
+    plt.savefig(pred_path, bbox_inches='tight')
+    plt.close()
+    print(f" -> Saved existing vs. predicted links visualization to '{pred_path}'")
+
+
+# ==============================================================================
 # Main Execution Pipeline
 # ==============================================================================
 def main():
@@ -776,8 +1055,9 @@ def main():
     # 1. Dataset & Network Construction
     txt_path = acquire_dataset()
     G = build_and_clean_network(txt_path)
-    metrics_df, degree_dict = compute_structural_metrics(G)
+    metrics_df, degree_dict, comm_data = compute_structural_metrics(G)
     plot_structural_visualizations(G, degree_dict)
+    plot_community_network(G, degree_dict, comm_data=comm_data)
 
     # 2. Train-Test Split (Zero Leakage)
     G_train, test_pos, train_edges = split_train_test(G, test_ratio=TEST_RATIO, seed=PRIMARY_SEED)
@@ -793,11 +1073,13 @@ def main():
     # 5. Extension 2: Stability Analysis (5 Random Splits)
     stab_df, stab_summary = evaluate_stability_5_seeds(G, seeds=STABILITY_SEEDS)
 
-    # 6. Consolidated Evaluation Visualizations
+    # 6. Consolidated Evaluation Visualizations & ROC Curves
     plot_evaluation_figure(results_df, subgroup_df, stab_df, stab_summary)
+    plot_roc_curves(eval_data, stab_summary=stab_summary)
 
-    # 7. Candidate Discovery (Top 10)
-    discover_top_candidate_links(G, top_k=10)
+    # 7. Candidate Discovery (Top 10) & Existing vs. Predicted Links
+    df_top_cn, df_top_jc, df_top_aa = discover_top_candidate_links(G, top_k=10)
+    plot_existing_vs_predicted_links(G, df_top_aa)
 
     # 8. Interpretation & Limitations
     print_interpretation_and_limitations()
